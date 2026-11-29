@@ -85,6 +85,26 @@ Manual assertions (tagged `data_quality`):
 
 Executions run with a dedicated service account (`dataform-runner`), as required when strict act-as checks are enabled.
 
+## CI/CD
+
+Every change goes through GitHub Actions, so nothing reaches `main` or Google Cloud without being validated first. The infrastructure (datasets, service accounts, Dataform repository and schedules) is defined as code with Terraform in `infra/`, and the workflows keep it in sync with what is deployed.
+
+| Workflow | Trigger | What it does |
+|---|---|---|
+| `ci.yml` | Pull request to `main` | Compiles the Dataform project and runs `terraform fmt`, `validate` and `plan`. The plan is posted in the job summary. |
+| `deploy.yml` | Push to `main` with changes in `infra/` | Runs `terraform plan`, then `terraform apply` only after a manual approval in the `production` environment. |
+
+**Why it is built this way**
+
+- **Errors show up in the pull request, not in production.** Compiling catches broken `ref()` calls, SQLX syntax errors and duplicate action names without touching BigQuery. The Terraform plan shows exactly what a change would modify before it is merged.
+- **No long-lived credentials.** GitHub authenticates to Google Cloud with Workload Identity Federation, restricted to this repository. There are no service account keys stored in GitHub.
+- **Least privilege.** Pull requests use a read-only account (`github-ci-plan`) and cannot write the Terraform state. The account that applies changes (`github-ci-apply`) can only be used from `main`.
+- **Human in the loop.** Infrastructure changes need a manual approval before they are applied, and a concurrency group (`terraform-apply`) guarantees that two applies never run at the same time. A run waiting for approval blocks the next ones, so approve or cancel it.
+
+Note: permissions for the CI accounts themselves are defined in `infra/wif.tf`, so a change to them has to be applied once by hand, because the pipeline cannot grant itself access it does not have yet.
+
+The workflows read their settings from repository variables (`GCP_PROJECT_ID`, `GIT_TOKEN_SECRET_NAME`, `TF_STATE_BUCKET`, `WIF_PROVIDER`, `CI_PLAN_SA`, `CI_APPLY_SA`), so no project-specific values are hardcoded in the YAML.
+
 ## Project structure
 
 ```
@@ -103,6 +123,10 @@ Executions run with a dedicated service account (`dataform-runner`), as required
 │       ├── assert_assists_not_exceed_goals.sqlx
 │       ├── assert_goals_require_appearances.sqlx
 │       └── assert_min_goalkeepers_per_team.sqlx
+├── infra/                                   # Terraform: APIs, datasets, IAM, Dataform, WIF
+├── .github/workflows/
+│   ├── ci.yml                               # compile + terraform plan on pull requests
+│   └── deploy.yml                           # plan + approved apply on merge to main
 ├── includes/
 │   ├── cleaning.js                          # clean, toInt, toFloat, toPct, toDate
 │   └── constants.js                         # list of teams for the dynamic objects
@@ -186,10 +210,9 @@ done
 
 ## Possible improvements
 
-- Unit tests (`type: "test"`) for the staging cleaning rules and the team summary aggregations.
-- Assertion for duplicated jersey numbers, with the known exceptions documented.
-- Range checks in staging (appearances between 0 and 7, percentages between 0 and 100).
-- CI/CD with GitHub Actions: compile and validate on every pull request.
+- Run the full Dataform pipeline on every pull request in isolated, per-PR datasets.
+- Pin the Dataform CLI version in the CI workflow for reproducible builds.
+- Narrow the permissions of the apply service account.
 
 ## Credits
 
